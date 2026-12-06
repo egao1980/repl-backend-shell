@@ -15,6 +15,17 @@
   (check-type program string)
   (make-instance 'shell-backend :program program))
 
+(defvar *session-root* nil
+  "Directory under which sessions make their private directories, or NIL for
+the system's temporary directory.")
+
+(defun shell-path (namestring)
+  "NAMESTRING as given to the shell: on Windows with forward slashes, which
+both the Windows API and an MSYS / Cygwin shell take."
+  (if (uiop:os-windows-p)
+      (substitute #\/ #\\ namestring)
+      namestring))
+
 (defclass shell-connection (session-connection)
   ((directory :initarg :directory :reader shell-directory :type string
               :documentation "Native namestring of the session's private directory, with the trailing slash.")
@@ -54,7 +65,8 @@
 ;;; Files of the session directory
 
 (defun session-path (conn name)
-  (concatenate 'string (shell-directory conn) name))
+  "NAME in the session directory, spelled as the shell spells it."
+  (concatenate 'string (shell-directory conn) "/" name))
 
 (defun request-path (conn id type)
   (session-path conn (format nil "~D.~A" id type)))
@@ -212,12 +224,21 @@ deleted: no job is left to write to them."
     (plusp (hash-table-count (shell-pending conn)))))
 
 (defun interrupt-shell (conn)
-  "SIGINT to the shell's process group; SIGCONT in case a job is stopped."
-  (let ((pid (getf (shell-info conn) :group)))
-    (process-protocol:run (list (find-program "sh") "-c"
-                                (format nil "kill -INT -~D; kill -CONT -~D" pid pid))
-                          :output nil :error-output nil :timeout 10)
-    t))
+  "SIGINT to the shell's process group; SIGCONT in case a job is stopped. The
+signal is sent by the session's own shell program: its `kill` knows the
+session's process ids (an MSYS shell has its own, apart from the Windows ones)."
+  (let* ((info (shell-info conn))
+         (group (getf info :group)))
+    (multiple-value-bind (code out err)
+        (process-protocol:run (append (getf info :command)
+                                      (list "-c" (format nil "kill -INT -~D || exit 1; kill -CONT -~D 2>/dev/null; exit 0"
+                                                         group group)))
+                              :output :string :error-output :string :timeout 10)
+      (declare (ignore out))
+      (unless (eql code 0)
+        (error 'repl-connection-error
+               :message (format nil "cannot signal the shell's process group ~A: ~A" group (trim err))))
+      t)))
 
 (defun deadline-after (seconds)
   (and seconds (+ (get-internal-real-time) (round (* seconds internal-time-units-per-second)))))
@@ -282,15 +303,21 @@ function of the request id that returns one. → (values STATUS STDOUT STDERR ID
     (multiple-value-bind (out err) (collect-output conn id reply)
       (values (or (parse-integer (getf reply :status) :junk-allowed t) -1) out err id))))
 
+(defun request-line (conn id context)
+  "The line that runs request ID's code file at the top level of the shell."
+  (let ((context (shell-quote (or context ""))))
+    (if (eq (getf (shell-info conn) :kind) :zsh)
+        ;; the always block runs after an interrupt or a fatal error too;
+        ;; the redirections are on the braces: xtrace follows those only
+        (format nil "{ __rbs_pre ~D ~A && { [[ -z $__rbs_xon ]] || set -x; . \"$__rbs_code\" } </dev/null >>\"$__rbs_out\" 2>>\"$__rbs_err\" } always { __rbs_post $? $TRY_BLOCK_INTERRUPT; set +x; TRY_BLOCK_ERROR=0; TRY_BLOCK_INTERRUPT=0 }"
+                id context)
+        (format nil "__rbs_pre ~D ~A && . \"$__rbs_code\" </dev/null >>\"$__rbs_out\" 2>>\"$__rbs_err\"; __rbs_post $?; eval \"$__rbs_fin\""
+                id context))))
+
 (defun run-code (conn code &key context (timeout *repl-timeout*))
   "Source CODE in the session shell, in directory CONTEXT for this call.
 → (values EVAL-RESULT STATUS STDERR ID)."
-  (let* ((id (send-request
-              conn
-              (lambda (id)
-                (format nil "__rbs_pre ~D ~A && . \"$__rbs_code\" </dev/null >>\"$__rbs_out\" 2>>\"$__rbs_err\"; __rbs_post $?; eval \"$__rbs_fin\""
-                        id (shell-quote (or context ""))))
-              :code code))
+  (let* ((id (send-request conn (lambda (id) (request-line conn id context)) :code code))
          (reply (await-reply conn id timeout)))
     (multiple-value-bind (out err) (collect-output conn id reply)
       (multiple-value-bind (err traces) (split-trace err (shell-tag conn))
@@ -345,10 +372,11 @@ function of the request id that returns one. → (values STATUS STDOUT STDERR ID
 ;;; Start and stop
 
 (defun helper-path (name)
-  (uiop:native-namestring (asdf:system-relative-pathname "repl-backend-shell" name)))
+  (shell-path (uiop:native-namestring (asdf:system-relative-pathname "repl-backend-shell" name))))
 
 (defun default-command (backend)
-  "The command for BACKEND's program: bash without rc files, or sh when bash is missing."
+  "The command for BACKEND's program, without the user's rc files: bash, zsh,
+or sh when the default bash is missing."
   (let ((program (shell-backend-program backend)))
     (multiple-value-bind (path found) (find-program program)
       (unless found
@@ -356,22 +384,25 @@ function of the request id that returns one. → (values STATUS STDOUT STDERR ID
           (multiple-value-setq (path found) (find-program "sh")))
         (unless found
           (error 'repl-spawn-error :message (format nil "~A is not on PATH" program))))
-      (if (equal (pathname-name (native-file path)) "bash")
-          (list path "--noprofile" "--norc")
-          (list path)))))
+      (let ((name (pathname-name (native-file path))))
+        (cond ((equal name "bash") (list path "--noprofile" "--norc"))
+              ((equal name "zsh") (list path "-f"))
+              (t (list path)))))))
 
 (defun make-session-directory ()
+  "A new private directory. → its namestring for the shell, without a trailing slash."
   (let ((directory (uiop:ensure-directory-pathname
                     (uiop:merge-pathnames*
                      (format nil "repl-shell-~36R/" (random (expt 36 10) (make-random-state t)))
-                     (uiop:temporary-directory)))))
+                     (uiop:ensure-directory-pathname
+                      (or *session-root* (uiop:temporary-directory)))))))
     (ensure-directories-exist directory)
-    (uiop:native-namestring directory)))
+    (string-right-trim "/" (shell-path (uiop:native-namestring directory)))))
 
-(defun remove-session-directory (conn)
+(defun delete-session-directory (namestring)
   (ignore-errors
-   (uiop:delete-directory-tree (uiop:ensure-directory-pathname (native-file (shell-directory conn)))
-                               :validate t :if-does-not-exist :ignore)))
+    (uiop:delete-directory-tree (uiop:ensure-directory-pathname (native-file namestring))
+                                :validate t :if-does-not-exist :ignore)))
 
 (defun file-tail (namestring &optional (max 4000))
   (let ((text (read-text namestring)))
@@ -393,36 +424,48 @@ function of the request id that returns one. → (values STATUS STDOUT STDERR ID
         for at = (position #\= line)
         when at collect (cons (subseq line 0 at) (subseq line (1+ at)))))
 
-(defun shell-capability-list (bash interrupt)
+(defun shell-capability-list (kind interrupt)
+  "Capabilities of a shell of KIND (:BASH, :ZSH or :SH)."
   (append '(:eval :output :eval-context :load-unit :reload-unit :compile-string :compile-file
             :compiler-notes :redefine-function :describe :trace-all)
-          (when bash
-            '(:inspect :documentation :arglist :completions :apropos :find-definitions
-              :macroexpand :trace-function :trace-values :threads :kill-thread))
-          (when (and bash interrupt) '(:interrupt))))
+          (unless (eq kind :sh)
+            '(:inspect :completions :apropos :find-definitions :macroexpand
+              :trace-function :trace-values :threads :kill-thread))
+          (when (eq kind :bash) '(:documentation :arglist))
+          (when (and interrupt (not (eq kind :sh))) '(:interrupt))))
 
-(defun load-info (conn program)
+(defun load-info (conn command)
   "Ask the shell what it is; set the connection's info and capabilities."
   (multiple-value-bind (status out) (call-helper conn "__rbs_info" :timeout 30)
     (declare (ignore status))
-    (let* ((alist (parse-info out))
-           (version (cdr (assoc "bash" alist :test #'string=)))
-           (major (parse-integer (or (cdr (assoc "major" alist :test #'string=)) "") :junk-allowed t))
-           (minor (parse-integer (or (cdr (assoc "minor" alist :test #'string=)) "") :junk-allowed t))
-           (process (connection-process conn))
-           (group (and (shell-group-p conn) (process-protocol:pid process))))
-      (setf (shell-info conn)
-            (list :implementation (if version "bash" (pathname-name (native-file program)))
-                  :version version
-                  :pid (or (parse-integer (or (cdr (assoc "pid" alist :test #'string=)) "")
-                                          :junk-allowed t)
-                           (process-protocol:pid process))
-                  :group group
-                  :features (append (when (assoc "posix" alist :test #'string=) '("posix-mode"))
-                                    (when (and major (>= major 4)) '("associative-arrays"))
-                                    (when (and major minor (or (> major 4) (and (= major 4) (>= minor 1))))
-                                      '("xtrace-fd"))))
-            (shell-capabilities conn) (shell-capability-list (and version t) (and group t))))))
+    (let* ((alist (parse-info out)))
+      (flet ((value (key) (cdr (assoc key alist :test #'string=)))
+             (number (text) (parse-integer (or text "") :junk-allowed t)))
+        (let* ((bash (value "bash"))
+               (zsh (value "zsh"))
+               (kind (cond (bash :bash) (zsh :zsh) (t :sh)))
+               (major (number (value "major")))
+               (minor (number (value "minor")))
+               (pid (or (number (value "pid")) (process-protocol:pid (connection-process conn))))
+               ;; interrupt needs a group of its own: the signal goes to all of it
+               (group (let ((pgid (number (value "pgid"))))
+                        (and pgid (eql pgid pid) pgid))))
+          (setf (shell-info conn)
+                (list :kind kind
+                      :implementation (case kind
+                                        (:bash "bash")
+                                        (:zsh "zsh")
+                                        (t (pathname-name (native-file (first command)))))
+                      :version (or bash zsh)
+                      :pid pid
+                      :group group
+                      :command command
+                      :os (value "os")
+                      :features (append (when (value "posix") '("posix-mode"))
+                                        (when (or zsh (and major (>= major 4))) '("associative-arrays"))
+                                        (when (and major minor (or (> major 4) (and (= major 4) (>= minor 1))))
+                                          '("xtrace-fd"))))
+                (shell-capabilities conn) (shell-capability-list kind (and group t))))))))
 
 (defun start-thread (conn function name)
   (bt2:make-thread function :name (format nil "repl-backend-shell ~A ~A" name (shell-tag conn))))
@@ -447,17 +490,15 @@ function of the request id that returns one. → (values STATUS STDOUT STDERR ID
         (let* ((group (and (process-protocol:supports-p :process-group) t))
                (process (process-protocol:launch
                          command :directory directory :env env :process-group group
-                                 :error-output (native-file
-                                                (concatenate 'string session-directory "shell.err")))))
+                         :error-output (native-file
+                                        (concatenate 'string session-directory "/shell.err")))))
           (setf conn (make-instance 'shell-connection
                                     :backend backend :process process :group group
                                     :directory session-directory :tag tag
                                     :input (process-protocol:stdin process))))
       ;; SBCL's RUN-PROGRAM signals a SIMPLE-ERROR for a missing program
       ((or process-protocol:process-error file-error simple-error) (e)
-        (ignore-errors
-         (uiop:delete-directory-tree (uiop:ensure-directory-pathname (native-file session-directory))
-                                     :validate t :if-does-not-exist :ignore))
+        (delete-session-directory session-directory)
         (error 'repl-spawn-error :message (format nil "cannot run ~{~A~^ ~}" command) :cause e)))
     (let ((stream (process-protocol:stdout (connection-process conn)))
           (started nil))
@@ -466,12 +507,13 @@ function of the request id that returns one. → (values STATUS STDOUT STDERR ID
            (progn
              (handler-case
                  (let ((input (shell-input conn)))
-                   (format input ". ~A~%__rbs_init ~A ~A ~A ~A~%"
+                   (format input ". ~A~%__rbs_init ~A ~A ~A ~A ~A~%"
                            (shell-quote (helper-path "shell/session.sh"))
-                           (shell-quote (string-right-trim "/" session-directory))
+                           (shell-quote session-directory)
                            tag
-                           (shell-quote (first command))
-                           (shell-quote (helper-path "shell/session-bash.sh")))
+                           (shell-quote (shell-path (first command)))
+                           (shell-quote (helper-path "shell/session-bash.sh"))
+                           (shell-quote (helper-path "shell/session-zsh.sh")))
                    (finish-output input))
                (stream-error () nil))
              (unless (wait-ready conn timeout)
@@ -480,7 +522,7 @@ function of the request id that returns one. → (values STATUS STDOUT STDERR ID
                         :message (or (shell-exit-reason conn)
                                      (format nil "the shell did not load its helpers within ~D s" timeout))
                         :log (and (plusp (length log)) log))))
-             (load-info conn (first command))
+             (load-info conn command)
              (start-thread conn (lambda () (tail-loop conn)) "tail")
              (setf started t)
              conn)
@@ -501,5 +543,5 @@ function of the request id that returns one. → (values STATUS STDOUT STDERR ID
       (stop-shell conn kill))
     (bt2:with-lock-held ((tail-lock conn))
       (bt2:condition-notify (tail-cv conn)))
-    (remove-session-directory conn)
+    (delete-session-directory (shell-directory conn))
     t))

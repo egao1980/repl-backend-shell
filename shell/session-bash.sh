@@ -11,7 +11,7 @@ __rbs_ps4="+$__rbs_tag:\${BASH_SOURCE+\${BASH_SOURCE##*/}}:\${LINENO}:\${FUNCNAM
 __rbs_xfd=
 __rbs_traced=
 
-__rbs_info_bash() {
+__rbs_info_more() {
   command printf 'bash=%s\nmajor=%s\nminor=%s\n' "$BASH_VERSION" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"
   ! shopt -qo posix || command printf 'posix=1\n'
 }

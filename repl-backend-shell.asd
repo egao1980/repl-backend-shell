@@ -1,6 +1,6 @@
 (defsystem "repl-backend-shell"
-  :version "0.1.0"
-  :description "Shell session backend for repl-protocol: bash (or a POSIX sh) through the same API as a live Lisp image"
+  :version "0.2.0"
+  :description "Shell session backend for repl-protocol: bash, zsh (or a POSIX sh) through the same API as a live Lisp image"
   :author "egao1980"
   :license "MIT"
   :depends-on ((:version "repl-protocol" "0.4.0")
@@ -9,7 +9,8 @@
   :serial t
   :components ((:module "shell"
                 :components ((:static-file "session.sh")
-                             (:static-file "session-bash.sh")))
+                             (:static-file "session-bash.sh")
+                             (:static-file "session-zsh.sh")))
                (:module "src"
                 :serial t
                 :components ((:file "package")
