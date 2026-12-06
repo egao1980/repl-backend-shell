@@ -138,6 +138,19 @@
           (ok (null (connection-info-version (repl-connection-info conn))))))
     (repl-protocol/conformance:run-capability-conformance conn *sh-phrases*)))
 
+(deftest sh-session
+  ;; sh is bash in POSIX mode on some systems, dash or another shell on others
+  (with-session (conn "sh")
+    (let ((info (repl-connection-info conn)))
+      (if (bash-session-p conn)
+          (ok (member "posix-mode" (connection-info-features info) :test #'string=))
+          (ok (not (repl-capability-p conn :interrupt)))))
+    (testing "a syntax error does not end the session"
+      (ok (not (equal (status conn "if then") "0")))
+      (ok (equal (status conn "true") "0")))
+    (repl-protocol/conformance:run-capability-conformance
+     conn (if (bash-session-p conn) *bash-phrases* *sh-phrases*))))
+
 ;;; What conformance does not cover
 
 (deftest connection-info
