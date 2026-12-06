@@ -11,7 +11,7 @@
     (etypecase context
       (null nil)
       (string context)
-      (pathname (uiop:native-namestring context)))))
+      (pathname (shell-path (uiop:native-namestring context))))))
 
 (defun current-directory (conn)
   "The shell's directory after its last evaluation."
@@ -44,7 +44,7 @@
 (defun unit-name (name)
   (etypecase name
     (string name)
-    (pathname (uiop:native-namestring name))))
+    (pathname (shell-path (uiop:native-namestring name)))))
 
 (defmethod repl-load-system ((conn shell-connection) name)
   (values (run-code conn (load-code (unit-name name)))))
@@ -80,7 +80,7 @@
                      (run-code conn string :context (context-directory package context))
                    (when file
                      (setf (gethash (request-path conn id "code") (shell-origins conn))
-                           (cons file line)))
+                           (list file line string)))
                    (setf notes (notes-of err id :warning)
                          success (and (= status 0) (not (eval-result-aborted-p result))))
                    (unless (= status 0)
@@ -143,18 +143,28 @@
   (split-lines (or (look-up conn :apropos 'repl-apropos "__rbs_apropos" pattern package context)
                    "")))
 
-(defun function-location (conn text)
-  "TEXT is `LINE FILE` from `declare -F`. → SOURCE-LOCATION."
+(defun function-location (conn name text)
+  "TEXT is `LINE FILE` from the shell; LINE is `?` when the shell keeps only
+the file (zsh): then the definition is looked for in the file. → SOURCE-LOCATION."
   (let* ((space (position #\Space text))
          (line (and space (parse-integer text :end space :junk-allowed t)))
          (file (and space (subseq text (1+ space))))
          (origin (and file (gethash file (shell-origins conn)))))
     (cond (origin
-           (make-instance 'source-location :file (car origin)
-                                           :line (and line (+ (cdr origin) line -1))))
-          ((and file line (not (prefixp (shell-directory conn) file))
-                (uiop:file-exists-p (native-file file)))
-           (make-instance 'source-location :file file :line line))
+           (destructuring-bind (source base code) origin
+             (let ((line (or line (definition-line name code))))
+               (make-instance 'source-location :file source
+                                               :line (and line (+ base line -1))))))
+          ((and file (find-if (lambda (c) (find c "/\\")) file)
+                (not (prefixp (session-path conn "") file)))
+           (make-instance 'source-location
+                          :file file
+                          :line (or line
+                                    (definition-line
+                                        name
+                                        (handler-case (alexandria:read-file-into-string
+                                                       (native-file file) :external-format :utf-8)
+                                          ((or file-error stream-error) () nil))))))
           (t (make-instance 'source-location :error "defined in an evaluation, not in a file")))))
 
 (defmethod repl-find-definitions ((conn shell-connection) name &key package context)
@@ -171,7 +181,7 @@
                       (make-instance
                        'xref-entry
                        :name (format nil "~A ~A" kind name)
-                       :location (cond ((equal kind "function") (function-location conn data))
+                       :location (cond ((equal kind "function") (function-location conn name data))
                                        ((equal kind "file") (make-instance 'source-location :file data))
                                        (t (make-instance 'source-location
                                                          :error (format nil "~A: no file" kind)))))))))
@@ -180,7 +190,7 @@
   (declare (ignore all))
   (require-capability conn :macroexpand 'repl-macroexpand)
   (let ((text (trim string)))
-    (multiple-value-bind (first-word variables) (check-expandable text)
+    (multiple-value-bind (first-word variables) (check-expandable text :zsh (eq (getf (shell-info conn) :kind) :zsh))
       (multiple-value-bind (status out err)
           (call-helper conn "__rbs_expand" :code text
                                            :context (context-directory package context)

@@ -66,3 +66,19 @@
          "rbsx")
       (ok (equal rest (format nil "plain~%tail")))
       (ok (equal traces '("++ /t/1.code:1:: f 2" "+ :3:f: echo hi"))))))
+
+(deftest zsh-text
+  (testing "zsh refusals on top of the common ones"
+    (dolist (text '("echo $v[1]" "echo $v[$(date)]" "repeat 2 echo" "noglob echo *" "echo ${(e)v}"))
+      (ok (signals (repl-backend-shell::check-expandable text :zsh t) 'shell-refused) text))
+    (ok (equal (repl-backend-shell::check-expandable "echo ${v[1]} $w" :zsh t) "echo")))
+  (testing "diagnostics of bash, dash and zsh"
+    (dolist (line '("f.sh: line 2: bad" "f.sh: 2: bad" "f.sh:2: bad"))
+      (ok (equal (multiple-value-list (repl-backend-shell::diagnostic-line line "f.sh")) '(2 "bad")) line))
+    (ok (null (repl-backend-shell::diagnostic-line "f.sh: bad" "f.sh"))))
+  (testing "the line of a definition"
+    (let ((text (format nil "# f() {~%other() { f; }~%  f () {~%function g {~%function h() {~%")))
+      (ok (eql (repl-backend-shell::definition-line "f" text) 3))
+      (ok (eql (repl-backend-shell::definition-line "g" text) 4))
+      (ok (eql (repl-backend-shell::definition-line "h" text) 5))
+      (ok (null (repl-backend-shell::definition-line "none" text))))))

@@ -3,14 +3,18 @@
 # Control channel: the shell's own stdout. User code never writes there:
 # its stdout/stderr go to per-request files in the session directory.
 
-# __rbs_init DIR TAG SHELL BASH-HELPER
+# __rbs_init DIR TAG SHELL BASH-HELPER ZSH-HELPER
 __rbs_init() {
   __rbs_dir=$1 __rbs_tag=$2 __rbs_shell=$3
   __rbs_running= __rbs_intr= __rbs_xtrace= __rbs_opts= __rbs_ctx= __rbs_check=1 __rbs_bash= __rbs_fin=
   __rbs_ps4="+$2:\${LINENO}:: "
   chmod 700 "$1" 2>/dev/null
   command printf '%s' "$PWD" >"$1/pwd"
-  if [ -n "${BASH_VERSION-}" ]; then . "$4" || return 1; fi
+  if [ -n "${BASH_VERSION-}" ]; then
+    . "$4" || return 1
+  elif [ -n "${ZSH_VERSION-}" ]; then
+    . "$5" || return 1
+  fi
   command printf '%s ready\n' "$__rbs_tag"
 }
 
@@ -26,6 +30,7 @@ __rbs_ctx_restore() { CDPATH= command cd -- "$__rbs_ctx_pwd" 2>/dev/null; OLDPWD
 __rbs_arm() { :; }
 __rbs_jobsp() { jobs -p; }
 __rbs_unwound() { :; }
+__rbs_info_more() { :; }
 
 # __rbs_pre ID CONTEXT: runs before the user code of request ID.
 __rbs_pre() {
@@ -82,8 +87,12 @@ __rbs_in() {
 }
 
 __rbs_info() {
-  command printf 'pid=%s\n' "$$"
-  [ -z "$__rbs_bash" ] || __rbs_info_bash
+  command printf 'pid=%s\nos=%s\n' "$$" "$(uname -s 2>/dev/null)"
+  # process group: POSIX ps, else the PGID column of the MSYS / Cygwin ps
+  __rbs_pgid=$(ps -o pgid= -p "$$" 2>/dev/null) ||
+    __rbs_pgid=$(ps -p "$$" 2>/dev/null | awk 'NR == 2 { print $3 }')
+  command printf 'pgid=%s\n' "$__rbs_pgid"
+  __rbs_info_more
 }
 
 # __rbs_syntax FILE: parse FILE without running it.
@@ -93,7 +102,7 @@ __rbs_syntax_id() { __rbs_syntax "$__rbs_dir/$1.code"; }
 # __rbs_resolve NAME: set __rbs_unit to the file `.` should read, or fail.
 __rbs_resolve() {
   case $1 in
-    /*) __rbs_unit=$1 ;;
+    /* | [A-Za-z]:[\\/]*) __rbs_unit=$1 ;;
     *) __rbs_unit=$PWD/$1 ;;
   esac
   if [ ! -f "$__rbs_unit" ] || [ ! -r "$__rbs_unit" ]; then

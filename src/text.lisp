@@ -47,11 +47,13 @@
   '("if" "then" "else" "elif" "fi" "for" "while" "until" "do" "done" "case" "esac"
     "function" "select" "time" "coproc" "in" "{" "}" "!" "[[" "]]"))
 
+(defparameter *zsh-reserved-words* '("repeat" "foreach" "end" "nocorrect" "noglob"))
+
 (defun plain-word-p (word)
   (and (plusp (length word))
        (every (lambda (c) (or (name-char-p c) (find c "-.:+@%,/"))) word)))
 
-(defun check-expandable (text)
+(defun check-expandable (text &key zsh)
   "Check that TEXT is one simple command that is safe to expand.
 → (values FIRST-WORD ARITHMETIC-VARIABLES); FIRST-WORD is NIL unless it could
 be an alias. Signals SHELL-REFUSED otherwise."
@@ -99,7 +101,12 @@ be an alias. Signals SHELL-REFUSED otherwise."
                             (fail "command substitution $(…) would run a command")))
                        ((char= next #\[) (fail "$[…] arithmetic"))
                        ((char= next #\{) (incf i 2) (braced))
-                       (t (incf i)))))
+                       (t (incf i)
+                          ;; zsh takes a subscript without braces, and evaluates it
+                          (when zsh
+                            (loop while (and (peek) (name-char-p (peek))) do (incf i))
+                            (when (eql (peek) #\[)
+                              (fail "$name[…] is not expanded: write ${name[N]}")))))))
              (arithmetic ()
                (incf i 3)
                (let ((start i) (depth 0))
@@ -188,7 +195,8 @@ be an alias. Signals SHELL-REFUSED otherwise."
                         (incf i))
                        (t (active c)))))
       (let ((first (subseq text 0 (or first-end n))))
-        (when (member first *reserved-words* :test #'string=)
+        (when (or (member first *reserved-words* :test #'string=)
+                  (and zsh (member first *zsh-reserved-words* :test #'string=)))
           (fail "~A starts a compound command" first))
         (values (and (plain-word-p first) first) (nreverse variables))))))
 
@@ -212,15 +220,31 @@ be an alias. Signals SHELL-REFUSED otherwise."
                           (if gap (string-left-trim " " (subseq rest gap)) "")))))
 
 (defun diagnostic-line (line prefix)
-  "→ (values LINE-NUMBER MESSAGE) when LINE is `PREFIX: line N: MESSAGE` (bash)
-or `PREFIX: N: MESSAGE` (dash)."
-  (when (and (prefixp prefix line) (prefixp ": " line (length prefix)))
-    (let* ((rest (subseq line (+ 2 (length prefix))))
+  "→ (values LINE-NUMBER MESSAGE) when LINE is `PREFIX: line N: MESSAGE` (bash),
+`PREFIX: N: MESSAGE` (dash) or `PREFIX:N: MESSAGE` (zsh)."
+  (when (and (prefixp prefix line) (prefixp ":" line (length prefix)))
+    (let* ((rest (string-left-trim " " (subseq line (1+ (length prefix)))))
            (rest (if (prefixp "line " rest) (subseq rest 5) rest))
            (colon (position #\: rest)))
       (when (and colon (plusp colon) (every #'digit-char-p (subseq rest 0 colon)))
         (values (parse-integer rest :end colon)
                 (string-left-trim " " (subseq rest (1+ colon))))))))
+
+(defun definition-line (name text)
+  "Line of TEXT (1-based) where function NAME is defined, or NIL. For shells
+that keep the file of a function but not its line."
+  (flet ((defines-p (line)
+           (let* ((line (string-left-trim '(#\Space #\Tab) line))
+                  (keyword (prefixp "function " line))
+                  (line (if keyword (string-left-trim " " (subseq line 9)) line)))
+             (and (prefixp name line)
+                  (let ((rest (string-left-trim " " (subseq line (length name)))))
+                    (or (prefixp "(" rest)
+                        (and keyword (or (zerop (length rest)) (prefixp "{" rest)))))))))
+    (and text
+         (loop for line in (split-lines text)
+               for number from 1
+               when (defines-p line) return number))))
 
 (defun parse-notes (text prefix &key file (base-line 1) (severity :error))
   "Shell diagnostics in TEXT → COMPILER-NOTEs. Lines that start with PREFIX (the
