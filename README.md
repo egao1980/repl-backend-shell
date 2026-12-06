@@ -93,7 +93,7 @@ A shell session backend for [`repl-protocol`](https://github.com/egao1980/repl-p
 
 - The shell is the bash of Git for Windows (MSYS). Paths go to it in the Windows form with forward slashes (`C:/Users/…`), which both sides take.
 - `kill` and `ps` there work with MSYS process ids, so the interrupt is sent by a second run of the session's own bash.
-- The capability set is worked out the same way as elsewhere; see the CI run for what it claims there.
+- Git bash claims the full bash set, `:interrupt` included; CI runs the suite there.
 
 ## Tests
 
