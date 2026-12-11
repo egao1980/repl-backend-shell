@@ -351,12 +351,18 @@ function of the request id that returns one. → (values STATUS STDOUT STDERR ID
           (t (session-note-output conn (format nil "~A~%" text))))))
 
 (defun note-exit (conn)
-  (let ((code (ignore-errors (process-protocol:wait (connection-process conn) :timeout 2))))
+  (let ((code (ignore-errors (process-protocol:wait (connection-process conn) :timeout 2)))
+        (peer nil))
     (bt2:with-lock-held ((request-lock conn))
       (unless (session-closed-p conn)
         (setf (shell-exit-reason conn) (format nil "the shell exited~@[ with status ~A~]" code)
-              (session-closed-p conn) t))
-      (bt2:condition-broadcast (request-cv conn)))))
+              (session-closed-p conn) t
+              peer t))
+      (bt2:condition-broadcast (request-cv conn)))
+    ;; 0.3.0: the shell ended the session: :CLOSED once (repl-protocol
+    ;; 0.6.0); REPL-DISCONNECT marked it closed first and sends none
+    (when peer
+      (notify-listener conn :closed (shell-exit-reason conn)))))
 
 (defun reader-loop (conn stream)
   (let ((prefix (concatenate 'string (shell-tag conn) " ")))

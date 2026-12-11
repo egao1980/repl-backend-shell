@@ -820,3 +820,45 @@ echo started; int_out; echo top-after")))
       (ok (signals (repl-eval conn "exit 3" :timeout 20) 'repl-connection-error))
       (ok (not (repl-connected-p conn)))
       (ok (signals (repl-eval conn "true") 'repl-connection-error)))))
+
+(defun closed-events (conn)
+  "Record CONN's :CLOSED events. → a function giving the reasons, oldest first."
+  (let ((lock (bt2:make-lock)) (seen '()))
+    (setf (repl-event-listener conn)
+          (lambda (kind data)
+            (when (eq kind :closed)
+              (bt2:with-lock-held (lock) (push data seen)))))
+    (lambda () (bt2:with-lock-held (lock) (reverse seen)))))
+
+(deftest closed-event
+  ;; 0.3.0: the shell going away reaches the listener as :CLOSED, once
+  (with-sessions (conn)
+    (testing "the shell is killed from outside: one :closed with a reason"
+      (let ((seen (closed-events conn)))
+        (process-protocol:kill (connection-process conn) :force t)
+        (ok (wait-for (lambda () (funcall seen)) 10) ":closed within 10 s")
+        (ok (not (repl-connected-p conn)))
+        (ok (signals (repl-eval conn "true") 'repl-connection-error))
+        (sleep 0.2)
+        (ok (= 1 (length (funcall seen))))
+        (ok (stringp (first (funcall seen))))
+        (repl-disconnect conn :kill t)
+        (ok (= 1 (length (funcall seen))) "disconnect after it adds none"))))
+  (with-sessions (conn)
+    (testing "user code exits the shell"
+      (let ((seen (closed-events conn)))
+        (ok (signals (repl-eval conn "exit 3" :timeout 20) 'repl-connection-error))
+        (ok (wait-for (lambda () (funcall seen)) 10))
+        (ok (= 1 (length (funcall seen)))))))
+  (with-sessions (conn)
+    (testing "a deliberate disconnect sends none"
+      (let ((seen (closed-events conn)))
+        (repl-disconnect conn)
+        (sleep 0.3)
+        (ok (null (funcall seen))))))
+  (with-sessions (conn)
+    (testing "nor does disconnect :kill"
+      (let ((seen (closed-events conn)))
+        (repl-disconnect conn :kill t)
+        (sleep 0.3)
+        (ok (null (funcall seen)))))))
