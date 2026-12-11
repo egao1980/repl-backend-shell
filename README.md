@@ -82,7 +82,7 @@ A shell session backend for [`repl-protocol`](https://github.com/egao1980/repl-p
 
 ## Limits
 
-- The session shell is non-interactive. What ends a script ends the session: `exit`, a failing command under `set -e`, an unset variable under `set -u`, `${x:?}`. The pending call then signals `repl-connection-error`.
+- The session shell is non-interactive. What ends a script ends the session: `exit`, a failing command under `set -e`, an unset variable under `set -u`, `${x:?}`. The pending call then signals `repl-connection-error`. When the shell exits or is killed the listener gets `:closed` with a reason, once (0.3.0, repl-protocol 0.6.0); `repl-disconnect` sends none.
 - A program that ignores SIGINT keeps running after `repl-interrupt`. `repl-disconnect :kill t` stops it.
 - When user code sets its own `DEBUG` trap and then calls a function, an interrupt inside that function may stop only that function.
 - On bash older than 4.1 and on `sh`, a trace line that follows stderr text without a newline stays in the output.
