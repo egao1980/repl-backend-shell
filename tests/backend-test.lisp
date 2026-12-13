@@ -589,6 +589,81 @@ echo started; int_out; echo top-after")))
       (ok (subsetp '("look_a" "look_f" "look_v") (repl-apropos conn "OOK_") :test #'string=))
       (ok (null (repl-apropos conn "look_no_such_name_anywhere"))))))
 
+(defparameter *helper-builtins*
+  '((:bash "type" "help" "compgen" "declare" "alias" "shopt" "trap" "eval" "shift" "set"
+           "unset" "read" "jobs" "kill" "printf" "cd")
+    (:zsh "print" "printf" "functions" "whence" "emulate" "setopt" "unfunction" "set" "shift"
+          "eval" "trap" "jobs" "kill" "cd"))
+  "Builtins the helpers call, per shell. A session function of the same name
+must not run on a helper call.")
+
+(defun shadow-code (kind marker)
+  "Code that defines a function for every builtin and program the helpers call,
+and aliases for some: each one notes its name in MARKER and does its job."
+  (format nil "~{~A~%~}"
+          (append
+           (list (format nil "shadow_m=~A" (shell-quote (shell-namestring marker))))
+           (mapcar (lambda (name)
+                     (format nil "~A() { echo ~A >>\"$shadow_m\"; builtin ~A \"$@\"; }" name name name))
+                   (cdr (assoc kind *helper-builtins*)))
+           (mapcar (lambda (name)
+                     (format nil "~A() { echo ~A >>\"$shadow_m\"; command ~A \"$@\"; }" name name name))
+                   '("sort" "grep" "uname" "ps" "awk"))
+           (mapcar (lambda (name)
+                     (format nil "alias ~A='echo alias-~A >>\"$shadow_m\"; ~A'" name name name))
+                   '("type" "sort" "builtin" "command" "eval" "__rbs_run" "__rbs_pre" "__rbs_post")))))
+
+(defun marker-text (marker)
+  (and (uiop:file-exists-p marker) (uiop:read-file-string marker)))
+
+(deftest look-ups-run-no-session-code
+  (with-sessions (conn)
+    (with-temporary-directory (directory)
+      (let ((marker (merge-pathnames "ran" directory)))
+        (repl-eval conn "look_s_v='a value'; look_s_f() { :; }")
+        (repl-eval conn (shadow-code (kind conn) marker))
+        (repl-eval conn "trap 'echo debug-trap >>\"$shadow_m\"' DEBUG; trap 'echo err-trap >>\"$shadow_m\"' ERR")
+        (uiop:delete-file-if-exists marker)
+        (testing "look-ups give the right answers"
+          (ok (search "function" (repl-describe conn "look_s_f")))
+          (ok (search "a value" (repl-describe conn "look_s_v")))
+          (when (repl-capability-p conn :documentation)
+            (ok (search "exit" (repl-documentation conn "exit") :test #'char-equal))
+            (ok (search "look_s_f" (repl-arglist conn "look_s_f")))
+            (ok (search "[n]" (repl-arglist conn "exit"))))
+          (ok (equal (repl-completions conn "look_s_") '("look_s_f")))
+          (ok (equal (repl-completions conn "$look_s_") '("$look_s_v")))
+          (ok (subsetp '("look_s_f" "look_s_v") (repl-apropos conn "LOOK_S_") :test #'string=))
+          (ok (search "function" (xref-entry-name (first (repl-find-definitions conn "look_s_f")))))
+          (ok (search "builtin" (xref-entry-name (first (repl-find-definitions conn "exit")))))
+          (ok (null (repl-find-definitions conn "look_s_no_such_name")))
+          (ok (equal (repl-macroexpand conn "echo \"$look_s_v\"") "echo a\\ value"))
+          (ok (equal (inspector-part-text (first (inspector-view-parts (repl-inspect conn "look_s_v"))))
+                     "a value"))
+          (ok (= (length (repl-list-threads conn)) 1))
+          (ok (equal (repl-trace conn "look_s_f") '("look_s_f")))
+          (ok (null (repl-untrace conn "look_s_f"))))
+        (testing "no session function, alias or trap ran"
+          (ok (null (marker-text marker)) (marker-text marker)))
+        (testing "the traps still run for the session's own code"
+          (repl-eval conn "false")
+          (let ((text (marker-text marker)))
+            (ok (search "debug-trap" text))
+            (ok (search "err-trap" text)))
+          (ok (search "err-trap" (out conn "builtin trap"))))
+        (testing "traps the code removes stay removed"
+          ;; bash: `.` hides the DEBUG trap from the code it reads, so only zsh
+          ;; code can remove it
+          (repl-eval conn (if (eq (kind conn) :zsh) "builtin trap - DEBUG ERR" "builtin trap - ERR"))
+          (uiop:delete-file-if-exists marker)
+          (repl-eval conn "false")
+          (repl-describe conn "look_s_f")
+          ;; the code's own run notes the functions it calls; no trap is left
+          (let ((text (or (marker-text marker) "")))
+            (ok (not (search "err-trap" text)) text)
+            (when (eq (kind conn) :zsh)
+              (ok (not (search "debug-trap" text)) text))))))))
+
 (deftest macroexpand
   (with-sessions (conn)
     (with-temporary-directory (directory)

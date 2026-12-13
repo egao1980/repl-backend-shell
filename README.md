@@ -27,6 +27,7 @@ A shell session backend for [`repl-protocol`](https://github.com/egao1980/repl-p
 - User code reads `/dev/null` as stdin.
 - The helpers are three shell files in `shell/` (`session.sh` for any POSIX shell, `session-bash.sh` for bash, `session-zsh.sh` for zsh), loaded from the system directory.
 - `*session-root*` names another parent for the session directories. Any path works, also one with spaces, quotes, `~` or `$`.
+- Look-ups and the other helper calls run no session code (0.3.1). They call builtins through `builtin` and programs through `command`, so a function or alias named `type`, `help`, `compgen`, `sort` and the like does not run; the request lines quote their command words. The session's `DEBUG` and `ERR` traps are put aside between calls and come back for the next evaluation, so they do not fire on a look-up.
 
 ## Results
 
@@ -85,6 +86,7 @@ A shell session backend for [`repl-protocol`](https://github.com/egao1980/repl-p
 - The session shell is non-interactive. What ends a script ends the session: `exit`, a failing command under `set -e`, an unset variable under `set -u`, `${x:?}`. The pending call then signals `repl-connection-error`. When the shell exits or is killed the listener gets `:closed` with a reason, once (0.3.0, repl-protocol 0.6.0); `repl-disconnect` sends none.
 - A program that ignores SIGINT keeps running after `repl-interrupt`. `repl-disconnect :kill t` stops it.
 - When user code sets its own `DEBUG` trap and then calls a function, an interrupt inside that function may stop only that function.
+- bash: `builtin`, `command`, `local`, `[` and the POSIX special builtins in the shared helper are still looked up by name. Code sourced by `.` does not see the `DEBUG` trap, so in bash an evaluation cannot remove it; a `DEBUG` trap fires on the request line, not inside the evaluated code (that is how bash `.` works).
 - On bash older than 4.1 and on `sh`, a trace line that follows stderr text without a newline stays in the output.
 - zsh: `m['k 2']=v` keeps the quotes in the key; that is zsh, the inspector shows what is stored.
 - Tested on macOS with bash 5.3 and 3.2.57 (both in one run), zsh 5.9, dash, and `/bin/sh` (bash in POSIX mode). CI runs Linux, macOS and Windows.

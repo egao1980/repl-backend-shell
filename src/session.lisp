@@ -293,7 +293,7 @@ function of the request id that returns one. → (values STATUS STDOUT STDERR ID
   (let* ((id (send-request
               conn
               (lambda (id)
-                (format nil "__rbs_run ~D~@[ __rbs_in ~A~] ~A~{ ~A~}" id
+                (format nil "\\__rbs_run ~D~@[ __rbs_in ~A~] ~A~{ ~A~}" id
                         (and context (shell-quote context))
                         function
                         (mapcar #'shell-quote
@@ -304,15 +304,24 @@ function of the request id that returns one. → (values STATUS STDOUT STDERR ID
       (values (or (parse-integer (getf reply :status) :junk-allowed t) -1) out err id))))
 
 (defun request-line (conn id context)
-  "The line that runs request ID's code file at the top level of the shell."
+  "The line that runs request ID's code file at the top level of the shell.
+Its command words are quoted: a session alias of the same name does not
+expand. bash puts the session's DEBUG and ERR traps back before the user
+code and stashes them after it (__rbs_load, __rbs_fin); zsh does it in
+__rbs_pre and __rbs_post."
   (let ((context (shell-quote (or context ""))))
-    (if (eq (getf (shell-info conn) :kind) :zsh)
-        ;; the always block runs after an interrupt or a fatal error too;
-        ;; the redirections are on the braces: xtrace follows those only
-        (format nil "{ __rbs_pre ~D ~A && { [[ -z $__rbs_xon ]] || set -x; . \"$__rbs_code\" } </dev/null >>\"$__rbs_out\" 2>>\"$__rbs_err\" } always { __rbs_post $? $TRY_BLOCK_INTERRUPT; set +x; TRY_BLOCK_ERROR=0; TRY_BLOCK_INTERRUPT=0 }"
-                id context)
-        (format nil "__rbs_pre ~D ~A && . \"$__rbs_code\" </dev/null >>\"$__rbs_out\" 2>>\"$__rbs_err\"; __rbs_post $?; eval \"$__rbs_fin\""
-                id context))))
+    (case (getf (shell-info conn) :kind)
+      (:zsh
+       ;; the always block runs after an interrupt or a fatal error too;
+       ;; the redirections are on the braces: xtrace follows those only
+       (format nil "{ \\__rbs_pre ~D ~A && { [[ -z $__rbs_xon ]] || \\builtin set -x; \\. \"$__rbs_code\" } </dev/null >>\"$__rbs_out\" 2>>\"$__rbs_err\" } always { \\__rbs_post $? $TRY_BLOCK_INTERRUPT; \\builtin set +x; TRY_BLOCK_ERROR=0; TRY_BLOCK_INTERRUPT=0 }"
+               id context))
+      (:bash
+       (format nil "\\builtin eval \"$__rbs_load\"; \\__rbs_pre ~D ~A && \\. \"$__rbs_code\" </dev/null >>\"$__rbs_out\" 2>>\"$__rbs_err\"; \\__rbs_post $?; \\builtin eval \"$__rbs_fin\""
+               id context))
+      (t
+       (format nil "\\__rbs_pre ~D ~A && \\. \"$__rbs_code\" </dev/null >>\"$__rbs_out\" 2>>\"$__rbs_err\"; \\__rbs_post $?; \\eval \"$__rbs_fin\""
+               id context)))))
 
 (defun run-code (conn code &key context (timeout *repl-timeout*))
   "Source CODE in the session shell, in directory CONTEXT for this call.

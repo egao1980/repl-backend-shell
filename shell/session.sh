@@ -7,8 +7,12 @@
 __rbs_init() {
   __rbs_dir=$1 __rbs_tag=$2 __rbs_shell=$3
   __rbs_running= __rbs_intr= __rbs_xtrace= __rbs_opts= __rbs_ctx= __rbs_check=1 __rbs_bash= __rbs_fin=
+  # __rbs_save: top-level code that stashes the session's DEBUG and ERR traps
+  # after a request; __rbs_load puts them back before the next user code.
+  # Between requests they are off: helper calls do not run them.
+  __rbs_save= __rbs_load=
   __rbs_ps4="+$2:\${LINENO}:: "
-  chmod 700 "$1" 2>/dev/null
+  command chmod 700 "$1" 2>/dev/null
   command printf '%s' "$PWD" >"$1/pwd"
   if [ -n "${BASH_VERSION-}" ]; then
     . "$4" || return 1
@@ -28,7 +32,7 @@ __rbs_opts_on() {
 __rbs_ctx_save() { __rbs_ctx_pwd=$PWD __rbs_ctx_old=${OLDPWD-}; }
 __rbs_ctx_restore() { CDPATH= command cd -- "$__rbs_ctx_pwd" 2>/dev/null; OLDPWD=$__rbs_ctx_old; }
 __rbs_arm() { :; }
-__rbs_jobsp() { jobs -p; }
+__rbs_jobsp() { command jobs -p; }
 __rbs_unwound() { :; }
 __rbs_info_more() { :; }
 
@@ -56,19 +60,20 @@ __rbs_post() {
     [ -z "$__rbs_running" ] || __rbs_opts=$-
     set +e +u +x
   } 2>/dev/null
-  __rbs_running= __rbs_fin=
+  __rbs_running= __rbs_fin=$__rbs_save
   # the request line evals __rbs_fin: a trap removed here comes back on return
-  [ -z "$__rbs_intr" ] || {
-    trap - DEBUG
-    __rbs_unwound
-  }
+  [ -z "$__rbs_intr" ] || __rbs_unwound
   [ -z "$__rbs_ctx" ] || __rbs_ctx_restore
   __rbs_ctx=
   command printf '%s' "$PWD" >"$__rbs_dir/pwd"
   __rbs_jobsp >"$__rbs_dir/jobs" 2>/dev/null
   __rbs_jobs=0
   [ ! -s "$__rbs_dir/jobs" ] || __rbs_jobs=1
-  command printf '%s done %s %s %s %s\n' "$__rbs_tag" "$__rbs_id" "$__rbs_st" "${__rbs_intr:-0}" "$__rbs_jobs"
+  # the reply goes out from __rbs_fin, after the traps are put aside: the
+  # next request may come as soon as it is read
+  __rbs_done="$__rbs_tag done $__rbs_id $__rbs_st ${__rbs_intr:-0} $__rbs_jobs"
+  __rbs_fin="$__rbs_fin
+\\command printf '%s\\n' \"\$__rbs_done\""
 }
 
 # __rbs_run ID FUNCTION ARG...: a helper call; its output goes to ID.out / ID.err.
@@ -87,10 +92,10 @@ __rbs_in() {
 }
 
 __rbs_info() {
-  command printf 'pid=%s\nos=%s\n' "$$" "$(uname -s 2>/dev/null)"
+  command printf 'pid=%s\nos=%s\n' "$$" "$(\command uname -s 2>/dev/null)"
   # process group: POSIX ps, else the PGID column of the MSYS / Cygwin ps
-  __rbs_pgid=$(ps -o pgid= -p "$$" 2>/dev/null) ||
-    __rbs_pgid=$(ps -p "$$" 2>/dev/null | awk 'NR == 2 { print $3 }')
+  __rbs_pgid=$(\command ps -o pgid= -p "$$" 2>/dev/null) ||
+    __rbs_pgid=$(\command ps -p "$$" 2>/dev/null | \command awk 'NR == 2 { print $3 }')
   command printf 'pgid=%s\n' "$__rbs_pgid"
   __rbs_info_more
 }
@@ -125,13 +130,13 @@ __rbs_check_file() {
 __rbs_describe() {
   __rbs_found=1
   if command -v "$1" >/dev/null 2>&1; then
-    type "$1"
+    command type "$1"
     __rbs_found=0
   fi
   case $1 in
     '' | [0-9]* | *[!A-Za-z0-9_]*) ;;
     *) if eval "[ -n \"\${$1+x}\" ]"; then
-         eval "command printf '%s=%s\\n' \"\$1\" \"\${$1}\""
+         eval "\\command printf '%s=%s\\n' \"\$1\" \"\${$1}\""
          __rbs_found=0
        fi ;;
   esac
