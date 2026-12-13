@@ -57,6 +57,10 @@ both the Windows API and an MSYS / Cygwin shell take."
             :documentation "Code file of a REPL-COMPILE-STRING → (FILENAME . LINE)."))
   (:documentation "A session with one shell process."))
 
+(defmethod repl-concurrent-p ((conn shell-connection))
+  ;; replies come by id and each request keeps its own output (repl-protocol#60)
+  t)
+
 (defmethod print-object ((conn shell-connection) stream)
   (print-unreadable-object (conn stream :type t)
     (format stream "~A~:[~; closed~]" (getf (shell-info conn) :implementation)
