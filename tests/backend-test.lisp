@@ -135,7 +135,12 @@
         :redefine '("conformance_r() { echo one; }" "conformance_r() { echo two; }" "conformance_r"
                     "one" "two")
         :bad-code *bad-code*
-        :describe '("cd" "builtin"))
+        :describe '("cd" "builtin")
+        :concurrent
+        (lambda (i)
+          (list (format nil "echo c~D-out; (exit ~D)" i (mod i 200))
+                (format nil "~D" (mod i 200))
+                (format nil "c~D-out" i))))
   "Phrases any POSIX shell passes.")
 
 (defparameter *full-phrases*

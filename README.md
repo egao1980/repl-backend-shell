@@ -80,6 +80,7 @@ A shell session backend for [`repl-protocol`](https://github.com/egao1980/repl-p
 - Without `:interrupt`, `repl-interrupt` signals `repl-not-supported` and a `repl-timeout` offers only `keep-waiting`.
 - Not claimed by any shell: `:break-on-error`, `:backtrace`, `:step`, `:restarts`, `:namespaces`, `:xref`, `:channels`.
 - An `sh` that is bash in POSIX mode (macOS) reports as bash, with the feature `posix-mode`.
+- Calls from several Lisp threads share one connection (0.4.0): replies come by id, each with its own output; `repl-concurrent-p` is true (repl-protocol#60).
 
 ## Limits
 
