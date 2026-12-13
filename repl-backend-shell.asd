@@ -1,5 +1,5 @@
 (defsystem "repl-backend-shell"
-  :version "0.3.0"
+  :version "0.3.1"
   :description "Shell session backend for repl-protocol: bash, zsh (or a POSIX sh) through the same API as a live Lisp image"
   :author "Nikolai Matiushev"
   :license "MIT"
