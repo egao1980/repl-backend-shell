@@ -208,7 +208,7 @@
           (ok (signals (repl-macroexpand conn "echo $HOME") 'repl-not-supported))
           (ok (signals (repl-trace conn "posix_f") 'repl-not-supported))
           (ok (signals (repl-interrupt conn) 'repl-not-supported))
-          (ok (null (connection-info-version (repl-connection-info conn))))
+          (ok (equal "unknown" (connection-info-version (repl-connection-info conn))) "#2")
           (testing "a timeout offers no INTERRUPT restart, and the session answers afterwards"
             (let* ((offered :unset)
                    (r (handler-bind ((repl-timeout (lambda (c)

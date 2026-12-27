@@ -475,7 +475,7 @@ or sh when the default bash is missing."
                                         (:bash "bash")
                                         (:zsh "zsh")
                                         (t (pathname-name (native-file (first command)))))
-                      :version (or bash zsh)
+                      :version (or bash zsh "unknown")
                       :pid pid
                       :group group
                       :command command
