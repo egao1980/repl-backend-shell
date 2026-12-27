@@ -134,13 +134,26 @@
         :load-unit 'load-unit-phrase
         :redefine '("conformance_r() { echo one; }" "conformance_r() { echo two; }" "conformance_r"
                     "one" "two")
-        :bad-code *bad-code*
+        :bad-code (list *bad-code* 1)
         :describe '("cd" "builtin")
         :concurrent
         (lambda (i)
           (list (format nil "echo c~D-out; (exit ~D)" i (mod i 200))
                 (format nil "~D" (mod i 200))
-                (format nil "c~D-out" i))))
+                (format nil "c~D-out" i)))
+        :compile-file
+        (lambda (conn directory)
+          (declare (ignore conn))
+          (list (write-file (merge-pathnames "file.sh" directory) "conformance_file_f() { echo from-file; }")
+                "conformance_file_f" "from-file"))
+        :reload-unit
+        (lambda (conn directory version)
+          (declare (ignore conn))
+          (list (write-file (merge-pathnames "reload.sh" directory)
+                            (format nil "conformance_reload_f() { echo version-~D; }" version))
+                "conformance_reload_f" (format nil "version-~D" version)))
+        :kill-thread
+        '("sleep 600 &" "sleep 600"))
   "Phrases any POSIX shell passes.")
 
 (defparameter *full-phrases*
@@ -151,7 +164,11 @@
                 :completions '("ech" "echo")
                 :apropos '("conformance_r" "conformance_r")
                 :macroexpand '("echo $conformance_s" "echo 41")
-                :trace '("conformance_r" "conformance_r" "> conformance_r"))
+                :trace '("conformance_r" "conformance_r" "> conformance_r")
+                :inspect-result
+                '("(exit 3)" "exit status 3")
+                :trace-values
+                '("conformance_r" "conformance_r 4 five" "> conformance_r 4 five" "< conformance_r = 0"))
           *sh-phrases*)
   "Phrases for bash and zsh; a check runs when the session has its capability.")
 
