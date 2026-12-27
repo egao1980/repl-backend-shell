@@ -53,7 +53,7 @@ A shell session backend for [`repl-protocol`](https://github.com/egao1980/repl-p
 - `repl-trace conn "name"`: wraps one function. Each call gives two `:trace` events: `> name args` and `< name = status`. `repl-trace conn :all` turns on `set -x` for evaluations, with a `PS4` of file, line and function. Trace events arrive when the evaluation ends; with `BASH_XTRACEFD` (bash ≥ 4.1) the lines of background jobs arrive later, as they are written.
 - `repl-inspect conn "NAME"`: a variable. The title names its kind (string, integer, indexed array, associative array). Array elements open with `repl-inspect-part`; `repl-inspector-pop` goes back.
 - `repl-list-threads`: the shell as entry 0, then the jobs. `repl-kill-thread n`: `kill %n`. The numbers are the shell's job numbers; zsh starts them above 1.
-- `repl-connection-info`: `:language :shell`, the shell's name, version and pid; `:context` is the current directory.
+- `repl-connection-info`: `:language :shell`, the shell's name, version ("unknown" for dash and other shells that do not say, 0.4.1) and pid; `:context` is the current directory.
 - `repl-connect` signals `repl-not-supported`: a session is always spawned.
 - `repl-disconnect` ends the shell and removes the temp directory. With `:kill t` it kills the whole process group, background jobs included.
 
